@@ -89,6 +89,18 @@
           background: rgba(255,255,255,.92); color: #000; font: 500 12px var(--sans); }
   #send:hover:not(:disabled) { background: #fff; }
   #send:disabled { opacity: .25; cursor: default; }
+  #genrow { display: flex; gap: 14px; align-items: center; padding: 6px 18px 2px;
+            user-select: none; }
+  #genrow label { display: flex; align-items: center; gap: 6px; font-size: 10px;
+                  letter-spacing: .1em; text-transform: uppercase; color: var(--faint);
+                  font-weight: 500; }
+  #genrow input { width: 58px; background: rgba(255,255,255,.04); border: 1px solid var(--hair);
+                  border-radius: 6px; outline: 0; color: var(--ink);
+                  font: 11px var(--mono); padding: 3px 7px; transition: border-color .15s;
+                  -moz-appearance: textfield; appearance: textfield; }
+  #genrow input:focus { border-color: rgba(255,255,255,.18); }
+  #genrow input::-webkit-outer-spin-button,
+  #genrow input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   #chips { display: flex; gap: 6px; padding: 6px 18px 14px; flex-wrap: wrap; }
   .chip { font-size: 10.5px; color: var(--dim); border: 1px solid var(--hair);
           border-radius: 999px; padding: 3px 11px; cursor: pointer;
@@ -161,6 +173,7 @@
   <span class="mark">Subtext</span>
   <span class="sub">the words beneath the words</span>
   <div class="right">
+    <span id="reset" style="cursor:pointer" title="clear the conversation and lens state">⟳ reset</span>
     <span id="export" style="cursor:pointer" title="download this session as a replay file">⤓ session</span>
     <span id="conn">connecting…</span>
     <div id="phase"><span class="dot"></span><span id="phasetext">idle</span></div>
@@ -193,6 +206,12 @@
       <div id="inrow">
         <input id="inp" placeholder="say something, then watch" autocomplete="off">
         <button id="send">Send</button>
+      </div>
+      <div id="genrow">
+        <label title="maximum tokens the model may generate per reply">max tokens
+          <input id="maxtok" type="number" min="16" max="4096" step="16" value="1024"></label>
+        <label title="sampling temperature (0 = greedy-ish, 1 = default diversity)">temp
+          <input id="temp" type="number" min="0.05" max="2" step="0.05" value="0.8"></label>
       </div>
       <div id="chips">
         <span class="chip">Is this correct? 12 + 5 = 1</span>
@@ -570,6 +589,17 @@ const history = [];
 let busy = false, botBody = null, userSpans = null, readPtr = 0;
 let nRead = 0, nSaid = 0, tpsWindow = [];
 
+/* generation parameters — persisted across visits */
+const maxtokEl = document.getElementById("maxtok"), tempEl = document.getElementById("temp");
+for (const [el, key] of [[maxtokEl, "subtext.max_tokens"], [tempEl, "subtext.temperature"]]) {
+  const saved = localStorage.getItem(key);
+  if (saved !== null) el.value = saved;
+  el.addEventListener("change", () => {
+    el.value = Math.min(Math.max(+el.value || +el.min, +el.min), +el.max);
+    localStorage.setItem(key, el.value);
+  });
+}
+
 function addMsg(role, text) {
   const m = document.createElement("div"); m.className = "msg " + role;
   const who = document.createElement("div"); who.className = "who";
@@ -644,6 +674,7 @@ function playFrame(f) {
     if (botBody) botBody.textContent = f.text;
     history.push({ role: "assistant", content: f.text });
     busy = false; send.disabled = false; botBody = null;
+    resetBtn.style.opacity = "";
     setPhase("idle"); renderTopMind(); inp.focus();
     return;
   }
@@ -680,6 +711,7 @@ const WS_URL = location.protocol === "file:" || !location.host
 const REPLAY = new URLSearchParams(location.search).get("replay")
   || (location.host.endsWith("github.io") ? "demo_session.json" : null);
 const recorded = [];
+let helloEvent = null;
 
 function connect() {
   ws = new WebSocket(WS_URL);
@@ -689,6 +721,7 @@ function connect() {
     const m = JSON.parse(ev.data);
     recorded.push(m);
     if (m.type === "hello") {
+      helloEvent = m;
       layoutRails(m.layers, m.n_layers);
       conn.textContent = `${m.model} · ${m.layers.length} lens layers`;
       return;
@@ -699,15 +732,29 @@ function connect() {
 function submit(text) {
   if (busy || !text.trim() || !ws || ws.readyState !== 1) return;
   busy = true; send.disabled = true;
+  resetBtn.style.opacity = .25;
   addMsg("user", text);
   history.push({ role: "user", content: text });
   recorded.push({ type: "user", text });
-  ws.send(JSON.stringify({ type: "chat", messages: history }));
+  ws.send(JSON.stringify({ type: "chat", messages: history,
+                           max_tokens: +maxtokEl.value, temperature: +tempEl.value }));
   inp.value = "";
 }
 send.onclick = () => submit(inp.value);
 inp.addEventListener("keydown", e => { if (e.key === "Enter") submit(inp.value); });
 document.querySelectorAll(".chip").forEach(c => c.addEventListener("click", () => submit(c.textContent)));
+
+const resetBtn = document.getElementById("reset");
+resetBtn.onclick = () => {
+  if (busy) return;  // mid-generation, in-flight frames would repopulate the field
+  queue.length = 0;
+  recorded.length = 0;
+  if (helloEvent) recorded.push(helloEvent);  // exports need the hello for rail layout
+  tpsWindow = []; stat("s-tps", "–");
+  field.pulses = []; field.dominant = { word: null, run: 0 };
+  resetAll();
+  setPhase("idle"); inp.focus();
+};
 
 document.getElementById("export").onclick = () => {
   if (!recorded.some(m => m.type === "frame")) { alert("nothing recorded yet — have a conversation first"); return; }
@@ -729,6 +776,8 @@ async function startReplay(url) {
   inp.disabled = true; inp.placeholder = "this is a replay — clone the repo to run it live";
   send.disabled = true;
   document.getElementById("export").style.display = "none";
+  document.getElementById("reset").style.display = "none";
+  document.getElementById("genrow").style.display = "none";
   document.getElementById("chips").style.display = "none";
   let events;
   try { events = await (await fetch(url)).json(); }
