@@ -45,14 +45,14 @@ else:
 # bf16 matmuls are slow/patchy on CPU; use fp32 there.
 DTYPE = torch.bfloat16 if DEVICE != "cpu" else torch.float32
 
-print(f"[subtext] loading {MODEL_NAME} ({'bf16' if DTYPE == torch.bfloat16 else 'fp32'}, {DEVICE}) ...")
+print(f"[subtext] loading {MODEL_NAME} ({'bf16' if DTYPE == torch.bfloat16 else 'fp32'}, {DEVICE}) ...", flush=True)
 hf_model = transformers.AutoModelForCausalLM.from_pretrained(
     MODEL_NAME, dtype=DTYPE
 ).to(DEVICE)
 tokenizer = transformers.AutoTokenizer.from_pretrained(MODEL_NAME)
 model = jlens.from_hf(hf_model, tokenizer)
 
-print("[subtext] loading pre-fitted Jacobian lens ...")
+print("[subtext] loading pre-fitted Jacobian lens ...", flush=True)
 lens = jlens.JacobianLens.from_pretrained(
     LENS_REPO, filename=LENS_FILE, revision=LENS_REVISION
 )
@@ -62,7 +62,7 @@ n_layers = model.n_layers
 _wanted = [round(f * (n_layers - 1)) for f in LAYER_FRACS]
 VIZ_LAYERS = sorted({min(lens.source_layers, key=lambda s, w=w: abs(s - w)) for w in _wanted})
 LAYER_DEPTH = {l: l / (n_layers - 1) for l in VIZ_LAYERS}
-print(f"[subtext] reading layers {VIZ_LAYERS} of {n_layers}")
+print(f"[subtext] reading layers {VIZ_LAYERS} of {n_layers}", flush=True)
 
 # Keep only the layers we use, resident on the GPU (transport is then free).
 lens.jacobians = {l: lens.jacobians[l].to(DEVICE) for l in VIZ_LAYERS}
@@ -74,7 +74,7 @@ vocab_size = hf_model.get_output_embeddings().weight.shape[0]
 if _mask_path.exists():
     display_mask = torch.load(_mask_path, weights_only=True).to(DEVICE)
 else:
-    print("[subtext] building word-like token mask (one-time, ~1 min) ...")
+    print("[subtext] building word-like token mask (one-time, ~1 min) ...", flush=True)
     display_mask = _meaningful_token_mask(tokenizer, vocab_size, torch.device("cpu"))
     for tid in display_mask.nonzero().flatten().tolist():
         raw = tokenizer.decode([tid])
@@ -87,7 +87,7 @@ else:
             display_mask[tid] = False
     torch.save(display_mask, _mask_path)
     display_mask = display_mask.to(DEVICE)
-print(f"[subtext] display vocabulary: {int(display_mask.sum())} word tokens")
+print(f"[subtext] display vocabulary: {int(display_mask.sum())} word tokens", flush=True)
 
 
 class ResidualCatcher:
@@ -185,7 +185,7 @@ async def ws_chat(ws: WebSocket):
             if req.get("type") != "chat":
                 continue
             messages = req["messages"]
-            max_new = min(int(req.get("max_tokens", 220)), 512)
+            max_new = min(int(req.get("max_tokens", 220)), 4096)
             temperature = float(req.get("temperature", 0.8))
 
             input_ids, read_from = encode_chat(messages)
@@ -249,5 +249,5 @@ async def ws_chat(ws: WebSocket):
 
 
 if __name__ == "__main__":
-    print(f"[subtext] ready -> http://localhost:{PORT}")
-    uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
+    print(f"[subtext] ready -> http://localhost:{PORT}", flush=True)
+    uvicorn.run(app, host="0.0.0.0", port=PORT, log_level="warning")
